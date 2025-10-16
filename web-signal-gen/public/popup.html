@@ -1,0 +1,134 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PO Signals</title>
+    <style>
+      body { font-family: Inter, system-ui, sans-serif; background: #0e1116; color: #e5e7eb; margin: 0; padding: 10px; width: 340px; }
+      h3 { margin: 0 0 8px; font-size: 16px; }
+      .row { display: flex; gap: 8px; margin-bottom: 8px; }
+      input, select { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; padding: 6px; border-radius: 6px; }
+      ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 240px; overflow: auto; }
+      li { font-size: 12px; margin-bottom: 6px; }
+      .buy { color: #4ade80; }
+      .sell { color: #f87171; }
+    </style>
+  </head>
+  <body>
+    <h3>PO Signals</h3>
+    <div class="row">
+      <input id="symbol" value="BTCUSDT" style="flex:1" />
+      <select id="interval">
+        <option>1m</option>
+        <option>3m</option>
+        <option>5m</option>
+        <option>15m</option>
+        <option>30m</option>
+        <option>1h</option>
+        <option>2h</option>
+        <option>4h</option>
+        <option>6h</option>
+        <option>8h</option>
+        <option>12h</option>
+        <option>1d</option>
+      </select>
+    </div>
+    <ul id="log"></ul>
+    <script>
+      const symbolEl = document.getElementById('symbol');
+      const intervalEl = document.getElementById('interval');
+      const logEl = document.getElementById('log');
+
+      async function fetchKlines(symbol, interval, limit = 200) {
+        const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+        const res = await fetch(url);
+        const data = await res.json();
+        return data.map(k => ({
+          openTime: k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5], closeTime: k[6]
+        }));
+      }
+
+      function ema(values, period) {
+        const k = 2 / (period + 1);
+        const out = [];
+        let prev;
+        for (let i = 0; i < values.length; i++) {
+          const price = values[i];
+          if (prev === undefined) {
+            const start = Math.max(0, i - period + 1);
+            const win = values.slice(start, i + 1);
+            prev = win.reduce((a,b)=>a+b,0)/win.length;
+          } else {
+            prev = price * k + prev * (1 - k);
+          }
+          out.push(prev);
+        }
+        return out;
+      }
+
+      function rsi(values, period = 14) {
+        const out = [];
+        let avgGain = 0, avgLoss = 0;
+        for (let i = 1; i < values.length; i++) {
+          const ch = values[i] - values[i-1];
+          const gain = Math.max(ch, 0);
+          const loss = Math.max(-ch, 0);
+          if (i <= period) {
+            avgGain += gain; avgLoss += loss;
+            if (i === period) {
+              avgGain /= period; avgLoss /= period;
+              const rs = avgLoss === 0 ? Infinity : avgGain/avgLoss;
+              out.push(100 - 100/(1+rs));
+            } else { out.push(NaN); }
+          } else {
+            avgGain = (avgGain*(period-1)+gain)/period;
+            avgLoss = (avgLoss*(period-1)+loss)/period;
+            const rs = avgLoss === 0 ? Infinity : avgGain/avgLoss;
+            out.push(100 - 100/(1+rs));
+          }
+        }
+        out.unshift(NaN);
+        return out;
+      }
+
+      function macd(values, fast=12, slow=26, signalPeriod=9) {
+        const ef = ema(values, fast);
+        const es = ema(values, slow);
+        const macd = values.map((_,i)=>ef[i]-es[i]);
+        const signal = ema(macd, signalPeriod);
+        const histogram = macd.map((v,i)=>v-signal[i]);
+        return { macd, signal, histogram };
+      }
+
+      function generateSignals(candles) {
+        const closes = candles.map(c=>c.close);
+        const ef = ema(closes, 9);
+        const es = ema(closes, 21);
+        const r = rsi(closes, 14);
+        const m = macd(closes, 12,26,9);
+        const signals = [];
+        for (let i=1;i<candles.length;i++){
+          if (ef[i-1] <= es[i-1] && ef[i] > es[i] && r[i] < 70 && m.histogram[i] > 0) {
+            signals.push({ type:'buy', time:candles[i].closeTime, price:candles[i].close });
+          }
+          if (ef[i-1] >= es[i-1] && ef[i] < es[i] && r[i] > 30 && m.histogram[i] < 0) {
+            signals.push({ type:'sell', time:candles[i].closeTime, price:candles[i].close });
+          }
+        }
+        return signals;
+      }
+
+      async function refresh() {
+        const candles = await fetchKlines(symbolEl.value.toUpperCase(), intervalEl.value);
+        const signals = generateSignals(candles);
+        logEl.innerHTML = signals.slice(-30).reverse().map(s=>`<li class="${s.type}">${new Date(s.time).toLocaleString()} - ${s.type.toUpperCase()} @ ${s.price.toFixed(2)}</li>`).join('');
+      }
+
+      symbolEl.addEventListener('change', refresh);
+      intervalEl.addEventListener('change', refresh);
+      refresh();
+      setInterval(refresh, 5000);
+    </script>
+  </body>
+</html>
